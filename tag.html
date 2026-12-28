@@ -1,0 +1,59 @@
+<script>
+(function(w,d){
+'use strict';
+if(w.AIObserver||!w.fetch||!w.crypto||!w.crypto.getRandomValues)return;
+var version='1.3',endpoint='https://observer.example.com/ObserverCustomerCollect.ashx?container=GTM-EXAMPLE',key='observer.GTM-EXAMPLE.pending.v1';
+var resolving=true,finishResolution,sessionInfo={source:"sessionStorage"};
+var pending=[],busy=false,page,seq=0,active=0,away=0,last=Date.now(),focused=d.hasFocus(),visible=!d.hidden;
+function guid(){var a=new Uint8Array(16);w.crypto.getRandomValues(a);a[6]=(a[6]&15)|64;a[8]=(a[8]&63)|128;return Array.from(a,function(x){return ('0'+x.toString(16)).slice(-2);}).join('').replace(/(.{8})(.{4})(.{4})(.{4})(.{12})/,'$1-$2-$3-$4-$5');}
+function text(x,n){return typeof x==='string'||typeof x==='number'?String(x).slice(0,n):'';}
+function read(k){try{return JSON.parse(w.sessionStorage.getItem(k));}catch(e){return null;}}
+function save(k,v){try{w.sessionStorage.setItem(k,JSON.stringify(v));}catch(e){}}
+function secret(s){return /password|passwd|pwd|token|secret|authorization|cookie|sessionid|creditcard|cardnumber|cvv|ssn|__viewstate|__eventvalidation/i.test(s||'');}
+function url(value){try{var u=new URL(value,w.location.href);if(!/^https?:$/.test(u.protocol))return '';u.username='';u.password='';u.hash='';u.search='';return u.href.slice(0,2000);}catch(e){return '';}}
+function timing(){var now=Date.now(),delta=Math.max(0,now-last)/1000;last=now;if(visible&&focused)active+=delta;else away+=delta;}
+function persist(){save(key,pending);}
+function emit(type,details){timing();var e={EventID:guid(),SequenceNumber:++seq,OccurredAtUtc:new Date().toISOString(),EventType:type,ActiveSeconds:+active.toFixed(3),AwaySeconds:+away.toFixed(3),Details:Object.assign({},details||{},{trackingSession:sessionInfo})};var entry=pending.find(function(b){return b.PageVisitID===page.PageVisitID;});if(!entry){entry=Object.assign({},page,{Events:[]});pending.push(entry);}entry.Events.push(e);while(pending.reduce(function(n,b){return n+b.Events.length;},0)>500){pending[0].Events.shift();if(!pending[0].Events.length)pending.shift();}persist();return e;}
+function flush(){if(resolving||busy||!pending.length)return;var source=pending[0],batch=Object.assign({},source,{Events:[]});for(var i=0;i<source.Events.length&&i<20;i++){batch.Events.push(source.Events[i]);if(new Blob([JSON.stringify({batch:batch})]).size>48000){batch.Events.pop();break;}}if(!batch.Events.length)return;busy=true;try{w.fetch(endpoint,{method:'POST',credentials:'omit',headers:{'Content-Type':'application/json'},body:JSON.stringify({batch:batch}),keepalive:true}).then(function(r){if(!r.ok)throw new Error('Observer HTTP '+r.status);return r.json();}).then(function(r){if(!r.d||r.d.Accepted!==batch.Events.length||r.d.PageVisitID!==batch.PageVisitID)throw new Error('Observer receipt mismatch');var ids=new Set(batch.Events.map(function(e){return e.EventID;}));source.Events=source.Events.filter(function(e){return !ids.has(e.EventID);});pending=pending.filter(function(b){return b.Events.length;});persist();busy=false;if(pending.length)flush();}).catch(function(){busy=false;});}catch(e){busy=false;}}
+function label(el){return text(el.getAttribute('aria-label')||(el.labels&&Array.from(el.labels).map(function(l){return l.textContent;}).join(' '))||el.title||el.textContent,300).replace(/\s+/g,' ').trim();}
+function element(el){var v={id:text(el.id,200),name:text(el.name,200),tag:el.tagName.toLowerCase(),type:text(el.type,40),label:label(el)};var form=el.closest('form'),table=el.closest('table'),row=el.closest('tr');if(form)v.formId=text(form.id,200);if(table)v.tableId=text(table.id,200);if(row){v.rowId=text(row.id,200);v.rowIndex=row.rowIndex;}if(el.tagName==='A'){v.href=url(el.getAttribute('href'));v.target=text(el.target,30);var raw=el.getAttribute('href')||'',p=raw.match(/__doPostBack\(['"]([^'"]*)['"],\s*['"]([^'"]*)['"]\)/);if(p){v.postbackTarget=text(p[1],200);v.postbackArgument=text(p[2],200);}if(!v.href&&!p)v.linkKind='script_or_non_http';}return v;}
+function change(el){if(!el.matches||!el.matches('input,select,textarea')||/^(password|hidden|file)$/i.test(el.type)||secret((el.name||'')+' '+(el.id||''))||el.closest('[data-observer-ignore]'))return;var v=element(el),kind='input_changed';if(/^(checkbox|radio)$/i.test(el.type)){v.checked=el.checked;kind='checkbox_changed';}else if(el.tagName==='SELECT'){v.selectedCount=el.selectedOptions.length;kind='selection_changed';}emit(kind,v);}
+function safe(fn){return function(e){try{fn(e);}catch(ignore){}};}
+function resolveSession(session,sessionKey){
+ var client='',gaSession='',finished=false;
+ finishResolution=function(){
+  if(finished)return;finished=true;
+  if(client&&gaSession){
+   var gaKey=client+'|'+gaSession;
+   if(session.gaKey&&session.gaKey!==gaKey)session.id=guid();
+   session.gaKey=gaKey;sessionInfo.source='ga4';sessionInfo.clientId=client;sessionInfo.sessionId=gaSession;
+  }
+  save(sessionKey,session);page.SessionID=session.id;
+  pending.forEach(function(b){if(b.PageVisitID===page.PageVisitID)b.SessionID=session.id;});
+  persist();resolving=false;flush();
+ };
+ if(!w.dataLayer||!w.setTimeout){finishResolution();return;}
+ w.setTimeout(finishResolution,1500);
+ function get(field,callback){w.dataLayer.push((function(){return arguments;})('get','G-EXAMPLE',field,callback));}
+ try{get('client_id',function(v){if(finished)return;client=text(v,100);if(client&&gaSession)finishResolution();});get('session_id',function(v){if(finished)return;gaSession=text(v,100);if(client&&gaSession)finishResolution();});}catch(ignore){finishResolution();}
+}
+function start(){
+// Your application supplies these JavaScript variables for the signed-in user.
+// Map your identity field names to those variables here. Missing values become empty.
+var identifiers={
+customerId:text(w.customerId,256),company:text(w.company,256)
+},sessionIdentityFields=['customerId'];
+var identity=JSON.stringify(sessionIdentityFields.map(function(name){return [name,identifiers[name]||''];})),sessionKey='observer.GTM-EXAMPLE.session.v2',session=read(sessionKey);if(!session||session.identity!==identity)session={id:guid(),identity:identity};save(sessionKey,session);var tab=read('observer.GTM-EXAMPLE.tab.v1')||guid();save('observer.GTM-EXAMPLE.tab.v1',tab);page={SessionID:session.id,PageVisitID:guid(),TabID:tab,Identifiers:identifiers,SessionIdentityFields:sessionIdentityFields,Hostname:w.location.hostname,PageURL:url(w.location.href),PageTitle:text(d.title,300),OpenedAtUtc:new Date().toISOString(),CollectorVersion:version};var saved=read(key);pending=(Array.isArray(saved)?saved:[]).filter(function(b){return b&&Array.isArray(b.Events)&&Date.now()-Date.parse(b.OpenedAtUtc)<86400000;});emit('page_opened',{referrer:url(d.referrer)});flush();
+d.addEventListener('click',safe(function(e){var el=e.target.closest&&e.target.closest('a,button,input[type=submit],input[type=button],input[type=image]');if(!el||el.closest('[data-observer-ignore]'))return;emit(el.tagName==='A'?'link_clicked':'button_clicked',element(el));flush();}),true);
+d.addEventListener('change',safe(function(e){change(e.target);flush();}),true);
+d.addEventListener('submit',safe(function(e){if(e.target.closest('[data-observer-ignore]'))return;emit('form_submitted',{id:text(e.target.id,200),action:url(e.target.action)});flush();}),true);
+d.addEventListener('visibilitychange',safe(function(){timing();visible=!d.hidden;emit(visible?'page_visible':'page_hidden');flush();}));
+w.addEventListener('focus',safe(function(){timing();focused=true;emit('page_focused');}));
+w.addEventListener('blur',safe(function(){timing();focused=false;emit('page_blurred');}));
+w.addEventListener('pagehide',safe(function(e){if(finishResolution)finishResolution();emit('page_left',{persisted:e.persisted});flush();}));
+w.addEventListener('pageshow',safe(function(e){if(e.persisted){timing();focused=d.hasFocus();visible=!d.hidden;emit('page_restored');flush();}}));
+w.setInterval(safe(function(){emit('page_checkpoint');flush();}),15000);resolveSession(session,sessionKey);}
+w.AIObserver={version:version,flush:flush};if(d.readyState==='loading')d.addEventListener('DOMContentLoaded',safe(start),{once:true});else safe(start)();
+})(window,document);
+
+</script>

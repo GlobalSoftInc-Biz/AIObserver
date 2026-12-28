@@ -1,0 +1,1 @@
+{"resource": "https://observer.example.com/mcp.ashx", "authorization_servers": ["https://observer.example.com"], "scopes_supported": ["observer.read"], "bearer_methods_supported": ["header"]}
