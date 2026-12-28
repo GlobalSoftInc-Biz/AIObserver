@@ -12,6 +12,7 @@ Run your own website journey dashboard and read-only MCP service on Windows. See
 ~~~powershell
 sqlcmd -S SQLHOST -E -b -Q "CREATE DATABASE AIObserver"
 sqlcmd -S SQLHOST -E -b -d AIObserver -i install.sql
+sqlcmd -S SQLHOST -E -b -d AIObserver -i report-indexes.sql
 ~~~
 
 3. Create an isolated IIS application pool named AIObserver, CLR v4.0, Integrated, one worker. Use a dedicated Windows service identity for remote SQL or the pool identity for local SQL. In SQL create the Windows login and database user for that identity. For local SQL run the following in AIObserver. Replace the bracketed account throughout for remote SQL.
@@ -83,3 +84,7 @@ uid and gid are zero-based positions in users and pages. All supplied identifier
 Run .\check.ps1 on Windows to check JavaScript and compile handlers. Test HTTPS, OAuth, host isolation and a real journey on staging before production. This release has no automated production deployment. Back up SQL and site settings together. Test restore on a separate host. To roll back a tag publish the previous GTM version. Keep the previous endpoint available for already open tabs. Monitor collector errors, disk growth and SQL latency. Establish data retention and access policies. Application restarts require portal sign-in again.
 
 The browser sends telemetry, never proof of identity. Origin checks cannot authenticate a sender. Limit request rates at the edge and restrict dashboard access. The sample omits typed field values and URL queries. Paths, titles, click labels, control names, postback arguments and identifiers can still contain sensitive data. Exclude sensitive pages with GTM trigger restrictions. Use data-observer-ignore on sensitive controls and forms. Inspect outgoing requests before rollout. Do not put secrets in tags, repository files or identifiers. Keep evidence, SQL backups and live configuration private.
+
+## Reporting upgrade
+
+Run report-indexes.sql against your existing Observer database during low traffic. It installs four nonclustered indexes for date, hostname, opening and timeline lookups. Check database and tempdb space first. Index builds can block writes. Retry after a lock timeout. The opening index is filtered, so use standard ANSI settings for writers. Replace only ObserverPortal.ashx and mcp.ashx after applying your hostname to the latter. Preserve local settings and authentication. No data conversion or full-text service is required. Compare a fixed date range, including a user search, with the prior release. Restore the two previous handlers to revert. The four IX_AO_ indexes can be removed independently if they were created by this upgrade.

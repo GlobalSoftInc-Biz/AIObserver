@@ -93,22 +93,31 @@ SELECT p.PageVisitID,p.SessionID,p.OpenedAtUtc,p.LastSeenAtUtc,p.PageURL,p.Activ
 FROM dbo.ObserverPageVisit p JOIN dbo.ObserverSession s ON s.SessionID=p.SessionID
 WHERE s.ContainerID IN ("+scope+@") AND p.LastSeenAtUtc>=@from AND p.OpenedAtUtc<@until AND (@host='' OR p.Hostname=@host) OPTION(RECOMPILE);
 CREATE UNIQUE CLUSTERED INDEX visits ON #p(PageVisitID);
-SELECT DISTINCT SessionID INTO #candidate FROM #p;
-CREATE UNIQUE CLUSTERED INDEX candidates ON #candidate(SessionID);
-SELECT c.SessionID,e.PageVisitID,e.EventType,e.OccurredAtUtc,e.SequenceNumber,JSON_QUERY(CASE WHEN ISJSON(e.DetailsJSON)=1 THEN e.DetailsJSON END,'$.identifiers') identifiers
-INTO #identity FROM #candidate c JOIN dbo.ObserverPageVisit p ON p.SessionID=c.SessionID
+IF @search<>'' BEGIN
+ SELECT DISTINCT SessionID INTO #candidate FROM #p;
+ CREATE UNIQUE CLUSTERED INDEX candidates ON #candidate(SessionID);
+ DELETE c FROM #candidate c WHERE NOT EXISTS(
+ SELECT 1 FROM dbo.ObserverPageVisit v JOIN dbo.ObserverEvent e WITH(FORCESEEK) ON e.PageVisitID=v.PageVisitID
+ WHERE v.SessionID=c.SessionID AND JSON_QUERY(CASE WHEN ISJSON(e.DetailsJSON)=1 THEN e.DetailsJSON END,'$.identifiers') LIKE @like) OPTION(RECOMPILE);
+ DELETE p FROM #p p WHERE NOT EXISTS(SELECT 1 FROM #candidate c WHERE c.SessionID=p.SessionID);
+END;
+SELECT e.PageVisitID,e.EventType,e.OccurredAtUtc,e.SequenceNumber INTO #events FROM #p p
 JOIN dbo.ObserverEvent e WITH(FORCESEEK) ON e.PageVisitID=p.PageVisitID OPTION(RECOMPILE);
-CREATE CLUSTERED INDEX identities ON #identity(SessionID,OccurredAtUtc DESC,SequenceNumber DESC);
-IF @search<>'' DELETE p FROM #p p WHERE NOT EXISTS(SELECT 1 FROM #identity i WHERE i.SessionID=p.SessionID AND i.identifiers LIKE @like);
-SELECT i.PageVisitID,i.EventType,i.OccurredAtUtc,i.SequenceNumber INTO #events FROM #identity i JOIN #p p ON p.PageVisitID=i.PageVisitID;
 SELECT PageVisitID,EventType INTO #e FROM #events WHERE OccurredAtUtc>=@from AND OccurredAtUtc<@until;
 CREATE CLUSTERED INDEX actionsByPage ON #e(PageVisitID);
 SELECT s.SessionID id,s.ContainerID container,s.Hostname host,s.StartedAtUtc start,MAX(p.LastSeenAtUtc) last,COUNT(*) pages,SUM(p.ActiveSeconds) active,SUM(p.AwaySeconds) away,
  (SELECT COUNT(*) FROM #e e JOIN #p ep ON ep.PageVisitID=e.PageVisitID WHERE ep.SessionID=s.SessionID AND e.EventType IN ('link_clicked','button_clicked','input_changed','checkbox_changed','selection_changed','form_submitted')) actions
 INTO #summary FROM dbo.ObserverSession s JOIN #p p ON p.SessionID=s.SessionID GROUP BY s.SessionID,s.ContainerID,s.Hostname,s.StartedAtUtc;
 SELECT COUNT(*) sessions,ISNULL(SUM(pages),0) pages,ISNULL(SUM(actions),0) actions,ISNULL(SUM(active),0) active,ISNULL(SUM(away),0) away FROM #summary;
-SELECT q.*,j.identifiers,(SELECT s.SessionIdentityFields FROM dbo.ObserverSession s WHERE s.SessionID=q.id) sessionIdentityFields FROM #summary q
-OUTER APPLY(SELECT TOP(1) i.identifiers FROM #identity i WHERE i.SessionID=q.id AND EXISTS(SELECT 1 FROM OPENJSON(i.identifiers) jv WHERE NULLIF(LTRIM(RTRIM(CONVERT(nvarchar(4000),jv.value))), '') IS NOT NULL) ORDER BY i.OccurredAtUtc DESC,i.SequenceNumber DESC) j ORDER BY "+order+@",id;
+SELECT q.*,COALESCE(recent.identifiers,j.identifiers) identifiers,(SELECT s.SessionIdentityFields FROM dbo.ObserverSession s WHERE s.SessionID=q.id) sessionIdentityFields FROM #summary q
+OUTER APPLY(SELECT TOP(1) e.EventID FROM dbo.ObserverPageVisit v JOIN dbo.ObserverEvent e WITH(FORCESEEK) ON e.PageVisitID=v.PageVisitID
+WHERE v.SessionID=q.id ORDER BY e.OccurredAtUtc DESC,e.SequenceNumber DESC) newest
+OUTER APPLY(SELECT i.identifiers FROM dbo.ObserverEvent e
+CROSS APPLY(SELECT JSON_QUERY(CASE WHEN ISJSON(e.DetailsJSON)=1 THEN e.DetailsJSON END,'$.identifiers')) i(identifiers)
+WHERE e.EventID=newest.EventID AND EXISTS(SELECT 1 FROM OPENJSON(i.identifiers) jv WHERE NULLIF(LTRIM(RTRIM(CONVERT(nvarchar(4000),jv.value))), '') IS NOT NULL)) recent
+OUTER APPLY(SELECT TOP(1) i.identifiers FROM dbo.ObserverPageVisit v JOIN dbo.ObserverEvent e WITH(FORCESEEK) ON e.PageVisitID=v.PageVisitID
+CROSS APPLY(SELECT JSON_QUERY(CASE WHEN ISJSON(e.DetailsJSON)=1 THEN e.DetailsJSON END,'$.identifiers')) i(identifiers)
+WHERE recent.identifiers IS NULL AND v.SessionID=q.id AND EXISTS(SELECT 1 FROM OPENJSON(i.identifiers) jv WHERE NULLIF(LTRIM(RTRIM(CONVERT(nvarchar(4000),jv.value))), '') IS NOT NULL) ORDER BY e.OccurredAtUtc DESC,e.SequenceNumber DESC) j ORDER BY "+order+@",id;
 SELECT CONVERT(varchar(10),(OpenedAtUtc AT TIME ZONE 'UTC') AT TIME ZONE 'Eastern Standard Time',23) day,COUNT(*) visits FROM #p GROUP BY CONVERT(varchar(10),(OpenedAtUtc AT TIME ZONE 'UTC') AT TIME ZONE 'Eastern Standard Time',23) ORDER BY day;
 SELECT EventType type,COUNT(*) count FROM #e WHERE EventType IN ('link_clicked','button_clicked','input_changed','checkbox_changed','selection_changed','form_submitted') GROUP BY EventType ORDER BY count DESC;
 SELECT TOP(10) PageURL url,COUNT(*) visits FROM #p GROUP BY PageURL ORDER BY visits DESC;
